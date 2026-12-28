@@ -7,7 +7,11 @@ set -euo pipefail
 
 REPO_RAW_BASE="${CLUBDECK_INSTALLER_RAW_BASE:-https://raw.githubusercontent.com/poyaps2015/clubdeck-standalone-installer/main}"
 CLUBDECK_REPO_URL="${CLUBDECK_REPO_URL:-https://github.com/poyaps2015/clubdeck-mediaplayer-linux.git}"
-CLUBDECK_REPO_REF="${CLUBDECK_REPO_REF:-main}"
+# Pinned to verified tested commit (never tracks unverified main blindly)
+CLUBDECK_REPO_REF="${CLUBDECK_REPO_REF:-c0b3f3dd6ea6203f4c9983e0f072282cce954ea3}"
+
+# Explicit Bot API mode: "local" (default, requires verified binary) or "cloud" (explicit opt-in)
+CLUBDECK_BOT_API_MODE="${CLUBDECK_BOT_API_MODE:-local}"
 
 # Pinned dependency versions & checksums
 AGORA_SDK_VERSION="2.4.12"
@@ -183,20 +187,45 @@ fetch_asset "scripts/clubdeck-login.sh" "$INSTALL_DIR/scripts/clubdeck-login.sh"
 fetch_asset "scripts/diagnose.sh" "$INSTALL_DIR/scripts/diagnose.sh" 0755
 fetch_asset "scripts/rollback.sh" "$INSTALL_DIR/scripts/rollback.sh" 0755
 
-# ---- 8. Optional Local Telegram Bot API Binary (SHA-256 Verified) ----
-if [ -n "$TELEGRAM_BOT_API_URL" ] && [ ! -x "$BOT_API_DIR/bin/telegram-bot-api" ]; then
-  [ -n "$TELEGRAM_BOT_API_SHA256" ] || die "TELEGRAM_BOT_API_SHA256 must be set when TELEGRAM_BOT_API_URL is provided."
-  log "Downloading telegram-bot-api binary..."
-  TMP_TB="$(mktemp)"
-  curl -fsSL "$TELEGRAM_BOT_API_URL" -o "$TMP_TB"
-  ACTUAL_TB_SHA="$(sha256sum "$TMP_TB" | awk '{print $1}')"
-  if [ "$ACTUAL_TB_SHA" != "$TELEGRAM_BOT_API_SHA256" ]; then
-    rm -f "$TMP_TB"
-    die "telegram-bot-api SHA-256 mismatch! expected=${TELEGRAM_BOT_API_SHA256} actual=${ACTUAL_TB_SHA}"
+# ---- 7b. Install Production-Compatible Native Agora Python Service ----
+log "Installing Native Agora PCM audio service modules into ${AGORA_DIR}..."
+for pyf in agora_audio_service.py poc_publish.py pubnub_ping_observer.py radio_vibe_stage.py followers_service.py; do
+  backup_if_exists "${AGORA_DIR}/${pyf}"
+  fetch_asset "agora/${pyf}" "${AGORA_DIR}/${pyf}" 0755
+  chown "${SERVICE_USER}:${SERVICE_USER}" "${AGORA_DIR}/${pyf}"
+done
+"$AGORA_DIR/venv/bin/python" -m py_compile \
+  "${AGORA_DIR}/agora_audio_service.py" \
+  "${AGORA_DIR}/poc_publish.py" \
+  "${AGORA_DIR}/pubnub_ping_observer.py" \
+  "${AGORA_DIR}/radio_vibe_stage.py" \
+  "${AGORA_DIR}/followers_service.py"
+log "Native Agora Python modules installed and syntax-verified."
+
+# ---- 8. Explicit Local Telegram Bot API Binary (No Silent Fallback) ----
+if [ "$CLUBDECK_BOT_API_MODE" = "local" ]; then
+  if [ ! -x "$BOT_API_DIR/bin/telegram-bot-api" ]; then
+    if [ -n "$TELEGRAM_BOT_API_URL" ]; then
+      [ -n "$TELEGRAM_BOT_API_SHA256" ] || die "TELEGRAM_BOT_API_SHA256 is required when TELEGRAM_BOT_API_URL is provided."
+      log "Downloading telegram-bot-api binary..."
+      TMP_TB="$(mktemp)"
+      curl -fsSL "$TELEGRAM_BOT_API_URL" -o "$TMP_TB"
+      ACTUAL_TB_SHA="$(sha256sum "$TMP_TB" | awk '{print $1}')"
+      if [ "$ACTUAL_TB_SHA" != "$TELEGRAM_BOT_API_SHA256" ]; then
+        rm -f "$TMP_TB"
+        die "telegram-bot-api SHA-256 mismatch! expected=${TELEGRAM_BOT_API_SHA256} actual=${ACTUAL_TB_SHA}"
+      fi
+      install -m 0755 -o root -g root "$TMP_TB" "$BOT_API_DIR/bin/telegram-bot-api"
+      rm -f "$TMP_TB"
+      log "telegram-bot-api verified and installed."
+    else
+      die "Local Telegram Bot API binary is missing at ${BOT_API_DIR}/bin/telegram-bot-api. Refusing to silently fall back to api.telegram.org. Either pre-stage the verified binary, pass TELEGRAM_BOT_API_URL + TELEGRAM_BOT_API_SHA256, or explicitly set CLUBDECK_BOT_API_MODE=cloud."
+    fi
   fi
-  install -m 0755 -o root -g root "$TMP_TB" "$BOT_API_DIR/bin/telegram-bot-api"
-  rm -f "$TMP_TB"
-  log "telegram-bot-api verified and installed."
+elif [ "$CLUBDECK_BOT_API_MODE" = "cloud" ]; then
+  log "WARNING: CLUBDECK_BOT_API_MODE=cloud explicitly selected; Local Bot API will NOT be configured."
+else
+  die "Invalid CLUBDECK_BOT_API_MODE='${CLUBDECK_BOT_API_MODE}'. Must be 'local' or 'cloud'."
 fi
 
 # ---- 9. MANDATORY Clubhouse Login (Before Starting Any Service) ----
@@ -266,9 +295,10 @@ EOF
 chown root:root "$ENV_DIR/telegram-bot-api.env"
 chmod 0600 "$ENV_DIR/telegram-bot-api.env"
 
-TG_API_BASE="https://api.telegram.org"
-if [ -x "$BOT_API_DIR/bin/telegram-bot-api" ]; then
+if [ "$CLUBDECK_BOT_API_MODE" = "local" ]; then
   TG_API_BASE="http://127.0.0.1:8081"
+else
+  TG_API_BASE="https://api.telegram.org"
 fi
 
 cat > "$ENV_DIR/public.env" <<EOF
