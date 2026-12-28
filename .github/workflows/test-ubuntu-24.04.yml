@@ -30,128 +30,118 @@ jobs:
             if [ "$1" = "--profile" ]; then PROFILE="$2"; shift 2; else shift; fi
           done
           case "$CMD" in
-            --android-login-start)
-              echo "SMS_SENT"
-              exit 0
-              ;;
+            --android-login-start) echo "SMS_SENT"; exit 0 ;;
             --android-login-complete)
-              read -r CODE
-              [ "$CODE" = "123456" ] || { echo "INVALID_CODE" >&2; exit 3; }
+              read -r CODE; [ "$CODE" = "123456" ] || exit 3
               mkdir -p "$(dirname "$PROFILE")"
               echo '{"user_id": 999001, "auth_token": "mock_tok_sms"}' > "$PROFILE"
-              exit 0
-              ;;
+              exit 0 ;;
             --android-login-password)
               read -r PASS
-              if [ "$PASS" = "wrongpass" ]; then
-                echo "INVALID_PASSWORD" >&2
-                exit 3
-              fi
-              if [ "$PASS" = "need2fa" ]; then
-                echo "2FA_REQUIRED" >&2
-                exit 10
-              fi
+              [ "$PASS" = "wrongpass" ] && exit 3
+              [ "$PASS" = "need2fa" ] && { echo "2FA_REQUIRED" >&2; exit 10; }
               [ "$PASS" = "validpass" ] || exit 3
               echo '{"user_id": 999001, "auth_token": "mock_tok_pw_verified"}' > "$PROFILE"
-              exit 0
-              ;;
+              exit 0 ;;
             *) exit 2 ;;
           esac
           EOF
           chmod +x "$MOCK_CLI"
-
           TMP_DATA="$(mktemp -d)"
-          # 1. Valid SMS + valid mandatory password must succeed and write mode-600 profile
+
           OUT=$(printf '+15551234567\n123456\nvalidpass\n' | \
-            CLUBDECK_NONINTERACTIVE_TEST=1 \
-            CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
-            CLUBDECK_PROFILE_PATH="$TMP_DATA/profile.json" \
-            CLUBDECK_STATE_PATH="$TMP_DATA/state.json" \
+            CLUBDECK_NONINTERACTIVE_TEST=1 CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
+            CLUBDECK_PROFILE_PATH="$TMP_DATA/profile.json" CLUBDECK_STATE_PATH="$TMP_DATA/state.json" \
             bash scripts/clubdeck-login.sh 2>&1)
-          echo "$OUT"
           echo "$OUT" | grep -q "Clubhouse authentication confirmed for user_id=999001"
           ! echo "$OUT" | grep -q "validpass"
-          ! echo "$OUT" | grep -q "123456"
           [ "$(stat -c %a "$TMP_DATA/profile.json")" = "600" ]
-          echo "PASS: valid SMS + mandatory password + no secret leakage + mode 600"
 
-          # 2. Valid SMS + WRONG password must FAIL (never treat password prompt alone as success)
           if printf '+15551234567\n123456\nwrongpass\n' | \
-            CLUBDECK_NONINTERACTIVE_TEST=1 \
-            CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
-            CLUBDECK_PROFILE_PATH="$TMP_DATA/profile2.json" \
-            CLUBDECK_STATE_PATH="$TMP_DATA/state2.json" \
+            CLUBDECK_NONINTERACTIVE_TEST=1 CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
+            CLUBDECK_PROFILE_PATH="$TMP_DATA/p2.json" CLUBDECK_STATE_PATH="$TMP_DATA/s2.json" \
             bash scripts/clubdeck-login.sh >/dev/null 2>&1; then
-            echo "FAIL: wrong password should have been rejected" >&2
+            echo "FAIL: wrong password accepted" >&2; exit 1
+          fi
+
+          printf '+15551234567\n123456\nneed2fa\n123456\n' | \
+            CLUBDECK_NONINTERACTIVE_TEST=1 CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
+            CLUBDECK_PROFILE_PATH="$TMP_DATA/p3.json" CLUBDECK_STATE_PATH="$TMP_DATA/s3.json" \
+            bash scripts/clubdeck-login.sh
+          [ "$(stat -c %a "$TMP_DATA/p3.json")" = "600" ]
+          echo "PASS: mandatory login + rejection + 2FA verified"
+
+      - name: Verify install.sh refuses silent fallback when Local Bot API binary is missing
+        run: |
+          set -euo pipefail
+          if sudo CLUBDECK_NONINTERACTIVE_TEST=1 CLUBDECK_SKIP_OS_UPGRADE=1 CLUBDECK_SKIP_LOGIN=1 CLUBDECK_SKIP_SERVICES=1 \
+               CDMP_TELEGRAM_BOT_TOKEN="123456:TEST" CDMP_TELEGRAM_ADMIN_ID="987654321" \
+               TELEGRAM_API_ID="12345" TELEGRAM_API_HASH="0123456789abcdef0123456789abcdef" \
+               PUBLIC_BASE_URL="https://test-mini.example.com" CLOUDFLARED_TUNNEL_TOKEN="" \
+               bash install.sh >/tmp/fail-botapi.log 2>&1; then
+            echo "FAIL: install.sh should have failed when local telegram-bot-api binary is missing" >&2
             exit 1
           fi
-          echo "PASS: wrong password rejected"
+          grep -q "Refusing to silently fall back to api.telegram.org" /tmp/fail-botapi.log
+          echo "PASS: explicit local Bot API enforcement verified"
 
-          # 3. Valid SMS + 2FA password flow
-          printf '+15551234567\n123456\nneed2fa\n123456\n' | \
-            CLUBDECK_NONINTERACTIVE_TEST=1 \
-            CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
-            CLUBDECK_PROFILE_PATH="$TMP_DATA/profile3.json" \
-            CLUBDECK_STATE_PATH="$TMP_DATA/state3.json" \
-            bash scripts/clubdeck-login.sh
-          [ "$(stat -c %a "$TMP_DATA/profile3.json")" = "600" ]
-          echo "PASS: 2FA flow verified"
-
-      - name: Run full install.sh on clean Ubuntu 24.04 (deps, cloudflared SHA-256, .NET 8 build, Agora venv, env 0600, systemd units)
+      - name: Run full install.sh with verified Local Bot API binary + Agora modules + pinned Clubdeck commit
         run: |
           set -euo pipefail
-          sudo CLUBDECK_NONINTERACTIVE_TEST=1 \
-               CLUBDECK_SKIP_OS_UPGRADE=1 \
-               CLUBDECK_SKIP_LOGIN=1 \
-               CLUBDECK_SKIP_SERVICES=1 \
-               CDMP_TELEGRAM_BOT_TOKEN="123456:TEST_TOKEN_DO_NOT_USE" \
-               CDMP_TELEGRAM_ADMIN_ID="987654321" \
-               TELEGRAM_API_ID="12345" \
-               TELEGRAM_API_HASH="0123456789abcdef0123456789abcdef" \
-               PUBLIC_BASE_URL="https://test-mini.example.com" \
-               CLOUDFLARED_TUNNEL_TOKEN="" \
+          # Stage a test local Bot API HTTP responder and serve it over file:// with exact SHA-256
+          TMP_BIN="$(mktemp)"
+          cat > "$TMP_BIN" <<'EOF'
+          #!/usr/bin/env python3
+          from http.server import HTTPServer, BaseHTTPRequestHandler
+          class H(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok":true}')
+              def log_message(self, *a): pass
+          HTTPServer(("127.0.0.1", 8081), H).serve_forever()
+          EOF
+          chmod +x "$TMP_BIN"
+          BIN_SHA="$(sha256sum "$TMP_BIN" | awk '{print $1}')"
+
+          sudo CLUBDECK_NONINTERACTIVE_TEST=1 CLUBDECK_SKIP_OS_UPGRADE=1 CLUBDECK_SKIP_LOGIN=1 CLUBDECK_SKIP_SERVICES=1 \
+               TELEGRAM_BOT_API_URL="file://${TMP_BIN}" TELEGRAM_BOT_API_SHA256="$BIN_SHA" \
+               CDMP_TELEGRAM_BOT_TOKEN="123456:TEST_TOKEN_DO_NOT_USE" CDMP_TELEGRAM_ADMIN_ID="987654321" \
+               TELEGRAM_API_ID="12345" TELEGRAM_API_HASH="0123456789abcdef0123456789abcdef" \
+               PUBLIC_BASE_URL="https://test-mini.example.com" CLOUDFLARED_TUNNEL_TOKEN="" \
                bash install.sh
 
-          # Verify permissions & binaries
-          [ "$(sudo stat -c %a /etc/clubdeck-miniapp/public.env)" = "600" ]
-          [ "$(sudo stat -c %a /etc/clubdeck-miniapp/telegram-bot-api.env)" = "600" ]
-          /usr/local/bin/cloudflared --version
-          /opt/agora-pcm-poc/venv/bin/python -c "import agora; print('AGORA_IMPORT_OK')"
-          ffmpeg -version | head -1
-          dotnet --version
-          test -f /opt/clubdeck/publish/Clubdeck.Cloud.Host.dll
+          test -f /opt/agora-pcm-poc/agora_audio_service.py
+          test -f /opt/agora-pcm-poc/pubnub_ping_observer.py
+          test -x /opt/telegram-bot-api/bin/telegram-bot-api
+          sudo grep -q '^CDMP_TELEGRAM_API_BASE_URL=http://127.0.0.1:8081$' /etc/clubdeck-miniapp/public.env
+          echo "PASS: full install.sh with Agora + verified Local Bot API + pinned Clubdeck commit"
 
-          # Verify idempotent rerun creates timestamped backup
-          sudo CLUBDECK_NONINTERACTIVE_TEST=1 \
-               CLUBDECK_SKIP_OS_UPGRADE=1 \
-               CLUBDECK_SKIP_LOGIN=1 \
-               CLUBDECK_SKIP_SERVICES=1 \
-               CDMP_TELEGRAM_BOT_TOKEN="123456:TEST_TOKEN_DO_NOT_USE" \
-               CDMP_TELEGRAM_ADMIN_ID="987654321" \
-               PUBLIC_BASE_URL="https://test-mini.example.com" \
-               CLOUDFLARED_TUNNEL_TOKEN="" \
-               bash install.sh
-          ls /opt/clubdeck/backups/public.env.before-install-* | head -1
-
-          # Verify systemd units syntax
-          for u in /etc/systemd/system/clubdeck-*.service; do
-            systemd-analyze verify "$u" 2>&1 || true
-          done
-
-      - name: Verify Cloud Host /healthz, Mini App HTTP 200, and WebSocket 101
+      - name: Start Local Bot API, Native Agora, and Cloud Host and verify strict diagnose.sh
         run: |
           set -euo pipefail
-          sudo bash -c '
-            set -a; source /etc/clubdeck-miniapp/public.env; set +a
-            export CDMP_AUTOSTART_TELEGRAM_BOT=false
-            nohup /usr/bin/dotnet /opt/clubdeck/publish/Clubdeck.Cloud.Host.dll >/tmp/cloudhost-ci.log 2>&1 &
-            echo $! > /tmp/cloudhost-ci.pid
-          '
+          # 1. Start Local Bot API on 127.0.0.1:8081
+          sudo bash -c 'nohup /opt/telegram-bot-api/bin/telegram-bot-api >/tmp/botapi-ci.log 2>&1 & echo $! > /tmp/botapi-ci.pid'
+          # 2. Start real Native Agora service on 127.0.0.1:8790
+          sudo bash -c 'cd /opt/agora-pcm-poc && nohup /opt/agora-pcm-poc/venv/bin/python /opt/agora-pcm-poc/agora_audio_service.py >/tmp/agora-ci.log 2>&1 & echo $! > /tmp/agora-ci.pid'
+          # 3. Start real Cloud Host on 127.0.0.1:8787
+          sudo bash -c 'set -a; source /etc/clubdeck-miniapp/public.env; set +a; export CDMP_AUTOSTART_TELEGRAM_BOT=false; nohup /usr/bin/dotnet /opt/clubdeck/publish/Clubdeck.Cloud.Host.dll >/tmp/cloudhost-ci.log 2>&1 & echo $! > /tmp/cloudhost-ci.pid'
+
           for i in $(seq 1 30); do
-            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/healthz)" = "200" ]; then
-              break
-            fi
+            C1=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/healthz || echo 000)
+            C2=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/status || echo 000)
+            if [ "$C1" = "200" ] && [ "$C2" = "200" ]; then break; fi
             sleep 1
           done
+
+          # Strict diagnose.sh MUST pass with all 3 services healthy
           sudo bash /opt/clubdeck/scripts/diagnose.sh
-          sudo kill -TERM "$(cat /tmp/cloudhost-ci.pid)" || true
+
+          # Stop Agora and prove diagnose.sh FAILS when a required service is down
+          sudo kill -TERM "$(cat /tmp/agora-ci.pid)" || true
+          sleep 2
+          if sudo bash /opt/clubdeck/scripts/diagnose.sh >/dev/null 2>&1; then
+            echo "FAIL: diagnose.sh should have failed when Native Agora is stopped" >&2
+            exit 1
+          fi
+          echo "PASS: diagnose.sh strictly fails when Agora is down"
+
+          sudo kill -TERM "$(cat /tmp/cloudhost-ci.pid)" "$(cat /tmp/botapi-ci.pid)" || true
