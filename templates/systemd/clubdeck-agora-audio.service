@@ -1,0 +1,18 @@
+[Unit]
+Description=Clubdeck Native Agora PCM Audio Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=clubdeck
+WorkingDirectory=/opt/agora-pcm-poc
+Environment=AGORA_AUDIO_BIND=127.0.0.1
+Environment=AGORA_AUDIO_PORT=8790
+Environment=AGORA_PROFILE_PATH=/data/config/Clubdeck/profile.json
+ExecStart=/opt/agora-pcm-poc/venv/bin/python /opt/agora-pcm-poc/agora_audio_service.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
