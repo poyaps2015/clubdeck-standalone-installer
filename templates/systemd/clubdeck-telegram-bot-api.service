@@ -1,0 +1,15 @@
+[Unit]
+Description=Clubdeck Local Telegram Bot API Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=/etc/clubdeck-miniapp/telegram-bot-api.env
+ExecStart=/opt/telegram-bot-api/bin/telegram-bot-api --local --http-ip-address=127.0.0.1 --http-port=8081 --dir=/data/telegram-bot-api/data --temp-dir=/data/telegram-bot-api/tmp
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
