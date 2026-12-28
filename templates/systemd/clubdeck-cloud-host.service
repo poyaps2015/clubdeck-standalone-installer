@@ -1,0 +1,16 @@
+[Unit]
+Description=Clubdeck Cloud Host (.NET 8 Mini App + WebSocket + Bot)
+After=network-online.target clubdeck-telegram-bot-api.service clubdeck-agora-audio.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=clubdeck
+WorkingDirectory=/opt/clubdeck/publish
+EnvironmentFile=/etc/clubdeck-miniapp/public.env
+ExecStart=/usr/bin/dotnet /opt/clubdeck/publish/Clubdeck.Cloud.Host.dll
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
