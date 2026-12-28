@@ -13,7 +13,7 @@ CLUBDECK_REPO_REF="${CLUBDECK_REPO_REF:-main}"
 AGORA_SDK_VERSION="2.4.12"
 CLOUDFLARED_VERSION="2025.2.1"
 CLOUDFLARED_URL="https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
-CLOUDFLARED_SHA256="1c27a34053a5443484862467c721258c0c1f1a0e32d12362a6845230574a965f"
+CLOUDFLARED_SHA256="afdfadd1ef552e66bffc35246fe30a9bd578356d2d386de95585ccfc432472b8"
 
 # Optional pre-built telegram-bot-api release URL + SHA-256 (verified if supplied)
 TELEGRAM_BOT_API_URL="${TELEGRAM_BOT_API_URL:-}"
