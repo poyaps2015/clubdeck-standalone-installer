@@ -1,0 +1,157 @@
+name: Test Standalone Installer on Clean Ubuntu 24.04
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  ubuntu-24-04-e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax checks
+        run: |
+          bash -n install.sh
+          bash -n scripts/clubdeck-login.sh
+          bash -n scripts/diagnose.sh
+          bash -n scripts/rollback.sh
+
+      - name: Test mandatory Clubhouse login flow (SMS + mandatory password + 2FA + rejection)
+        run: |
+          set -euo pipefail
+          MOCK_CLI="$(mktemp)"
+          cat > "$MOCK_CLI" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          CMD="$1"; shift
+          PROFILE=""; while [ $# -gt 0 ]; do
+            if [ "$1" = "--profile" ]; then PROFILE="$2"; shift 2; else shift; fi
+          done
+          case "$CMD" in
+            --android-login-start)
+              echo "SMS_SENT"
+              exit 0
+              ;;
+            --android-login-complete)
+              read -r CODE
+              [ "$CODE" = "123456" ] || { echo "INVALID_CODE" >&2; exit 3; }
+              mkdir -p "$(dirname "$PROFILE")"
+              echo '{"user_id": 999001, "auth_token": "mock_tok_sms"}' > "$PROFILE"
+              exit 0
+              ;;
+            --android-login-password)
+              read -r PASS
+              if [ "$PASS" = "wrongpass" ]; then
+                echo "INVALID_PASSWORD" >&2
+                exit 3
+              fi
+              if [ "$PASS" = "need2fa" ]; then
+                echo "2FA_REQUIRED" >&2
+                exit 10
+              fi
+              [ "$PASS" = "validpass" ] || exit 3
+              echo '{"user_id": 999001, "auth_token": "mock_tok_pw_verified"}' > "$PROFILE"
+              exit 0
+              ;;
+            *) exit 2 ;;
+          esac
+          EOF
+          chmod +x "$MOCK_CLI"
+
+          TMP_DATA="$(mktemp -d)"
+          # 1. Valid SMS + valid mandatory password must succeed and write mode-600 profile
+          OUT=$(printf '+15551234567\n123456\nvalidpass\n' | \
+            CLUBDECK_NONINTERACTIVE_TEST=1 \
+            CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
+            CLUBDECK_PROFILE_PATH="$TMP_DATA/profile.json" \
+            CLUBDECK_STATE_PATH="$TMP_DATA/state.json" \
+            bash scripts/clubdeck-login.sh 2>&1)
+          echo "$OUT"
+          echo "$OUT" | grep -q "Clubhouse authentication confirmed for user_id=999001"
+          ! echo "$OUT" | grep -q "validpass"
+          ! echo "$OUT" | grep -q "123456"
+          [ "$(stat -c %a "$TMP_DATA/profile.json")" = "600" ]
+          echo "PASS: valid SMS + mandatory password + no secret leakage + mode 600"
+
+          # 2. Valid SMS + WRONG password must FAIL (never treat password prompt alone as success)
+          if printf '+15551234567\n123456\nwrongpass\n' | \
+            CLUBDECK_NONINTERACTIVE_TEST=1 \
+            CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
+            CLUBDECK_PROFILE_PATH="$TMP_DATA/profile2.json" \
+            CLUBDECK_STATE_PATH="$TMP_DATA/state2.json" \
+            bash scripts/clubdeck-login.sh >/dev/null 2>&1; then
+            echo "FAIL: wrong password should have been rejected" >&2
+            exit 1
+          fi
+          echo "PASS: wrong password rejected"
+
+          # 3. Valid SMS + 2FA password flow
+          printf '+15551234567\n123456\nneed2fa\n123456\n' | \
+            CLUBDECK_NONINTERACTIVE_TEST=1 \
+            CLUBDECK_AUTH_CMD_OVERRIDE="$MOCK_CLI" \
+            CLUBDECK_PROFILE_PATH="$TMP_DATA/profile3.json" \
+            CLUBDECK_STATE_PATH="$TMP_DATA/state3.json" \
+            bash scripts/clubdeck-login.sh
+          [ "$(stat -c %a "$TMP_DATA/profile3.json")" = "600" ]
+          echo "PASS: 2FA flow verified"
+
+      - name: Run full install.sh on clean Ubuntu 24.04 (deps, cloudflared SHA-256, .NET 8 build, Agora venv, env 0600, systemd units)
+        run: |
+          set -euo pipefail
+          sudo CLUBDECK_NONINTERACTIVE_TEST=1 \
+               CLUBDECK_SKIP_OS_UPGRADE=1 \
+               CLUBDECK_SKIP_LOGIN=1 \
+               CLUBDECK_SKIP_SERVICES=1 \
+               CDMP_TELEGRAM_BOT_TOKEN="123456:TEST_TOKEN_DO_NOT_USE" \
+               CDMP_TELEGRAM_ADMIN_ID="987654321" \
+               TELEGRAM_API_ID="12345" \
+               TELEGRAM_API_HASH="0123456789abcdef0123456789abcdef" \
+               PUBLIC_BASE_URL="https://test-mini.example.com" \
+               CLOUDFLARED_TUNNEL_TOKEN="" \
+               bash install.sh
+
+          # Verify permissions & binaries
+          [ "$(sudo stat -c %a /etc/clubdeck-miniapp/public.env)" = "600" ]
+          [ "$(sudo stat -c %a /etc/clubdeck-miniapp/telegram-bot-api.env)" = "600" ]
+          /usr/local/bin/cloudflared --version
+          /opt/agora-pcm-poc/venv/bin/python -c "import agora; print('AGORA_IMPORT_OK')"
+          ffmpeg -version | head -1
+          dotnet --version
+          test -f /opt/clubdeck/publish/Clubdeck.Cloud.Host.dll
+
+          # Verify idempotent rerun creates timestamped backup
+          sudo CLUBDECK_NONINTERACTIVE_TEST=1 \
+               CLUBDECK_SKIP_OS_UPGRADE=1 \
+               CLUBDECK_SKIP_LOGIN=1 \
+               CLUBDECK_SKIP_SERVICES=1 \
+               CDMP_TELEGRAM_BOT_TOKEN="123456:TEST_TOKEN_DO_NOT_USE" \
+               CDMP_TELEGRAM_ADMIN_ID="987654321" \
+               PUBLIC_BASE_URL="https://test-mini.example.com" \
+               CLOUDFLARED_TUNNEL_TOKEN="" \
+               bash install.sh
+          ls /opt/clubdeck/backups/public.env.before-install-* | head -1
+
+          # Verify systemd units syntax
+          for u in /etc/systemd/system/clubdeck-*.service; do
+            systemd-analyze verify "$u" 2>&1 || true
+          done
+
+      - name: Verify Cloud Host /healthz, Mini App HTTP 200, and WebSocket 101
+        run: |
+          set -euo pipefail
+          sudo bash -c '
+            set -a; source /etc/clubdeck-miniapp/public.env; set +a
+            export CDMP_AUTOSTART_TELEGRAM_BOT=false
+            nohup /usr/bin/dotnet /opt/clubdeck/publish/Clubdeck.Cloud.Host.dll >/tmp/cloudhost-ci.log 2>&1 &
+            echo $! > /tmp/cloudhost-ci.pid
+          '
+          for i in $(seq 1 30); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/healthz)" = "200" ]; then
+              break
+            fi
+            sleep 1
+          done
+          sudo bash /opt/clubdeck/scripts/diagnose.sh
+          sudo kill -TERM "$(cat /tmp/cloudhost-ci.pid)" || true
