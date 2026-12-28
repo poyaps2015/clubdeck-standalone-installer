@@ -136,8 +136,8 @@ jobs:
           sudo bash /opt/clubdeck/scripts/diagnose.sh
 
           # Stop Agora and prove diagnose.sh FAILS when a required service is down
-          sudo kill -TERM "$(cat /tmp/agora-ci.pid)" || true
-          sleep 2
+          sudo kill -KILL "$(cat /tmp/agora-ci.pid)" || true
+          sleep 1
           if sudo bash /opt/clubdeck/scripts/diagnose.sh >/dev/null 2>&1; then
             echo "FAIL: diagnose.sh should have failed when Native Agora is stopped" >&2
             exit 1
