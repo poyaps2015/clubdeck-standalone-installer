@@ -96,9 +96,10 @@ if [ "$SKIP_OS_UPGRADE" != "1" ]; then
   apt-get upgrade -y -qq
 fi
 
-log "Installing system dependencies (ffmpeg, python3.12-venv, dotnet-sdk-8.0, git, curl, jq)..."
+log "Installing system dependencies (ffmpeg, libvlc, python3.12-venv, dotnet-sdk-8.0, git, curl, jq)..."
 apt-get install -y -qq \
   ca-certificates curl gnupg jq git ffmpeg \
+  libvlc5 libvlc-dev vlc-plugin-base \
   python3 python3-venv python3-pip \
   dotnet-sdk-8.0
 
