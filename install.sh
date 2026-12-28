@@ -142,15 +142,15 @@ else
   log "cloudflared already present at /usr/local/bin/cloudflared."
 fi
 
-# ---- 5. Clone & Build Clubdeck Cloud Host ----
+# ---- 5. Clone & Build Clubdeck Cloud Host (Pinned Commit) ----
 log "Fetching Clubdeck source (${CLUBDECK_REPO_URL} @ ${CLUBDECK_REPO_REF})..."
-if [ -d "$INSTALL_DIR/src/.git" ]; then
-  git -C "$INSTALL_DIR/src" fetch --depth 1 origin "$CLUBDECK_REPO_REF"
-  git -C "$INSTALL_DIR/src" checkout -q FETCH_HEAD
-else
+if [ ! -d "$INSTALL_DIR/src/.git" ]; then
   rm -rf "$INSTALL_DIR/src"
-  git clone --depth 1 --branch "$CLUBDECK_REPO_REF" "$CLUBDECK_REPO_URL" "$INSTALL_DIR/src"
+  git init -q "$INSTALL_DIR/src"
+  git -C "$INSTALL_DIR/src" remote add origin "$CLUBDECK_REPO_URL"
 fi
+git -C "$INSTALL_DIR/src" fetch --depth 1 origin "$CLUBDECK_REPO_REF"
+git -C "$INSTALL_DIR/src" checkout -q FETCH_HEAD
 
 log "Publishing Clubdeck.Cloud.Host (Release)..."
 dotnet publish "$INSTALL_DIR/src/src/Clubdeck.Cloud.Host/Clubdeck.Cloud.Host.csproj" \
