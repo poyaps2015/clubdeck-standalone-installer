@@ -31,13 +31,13 @@ check "public.env exists and is mode 600" bash -c '[ "$(stat -c %a /etc/clubdeck
 check "telegram-bot-api.env exists and is mode 600" bash -c '[ "$(stat -c %a /etc/clubdeck-miniapp/telegram-bot-api.env)" = "600" ]'
 
 # 2. Cloud Host, Mini App & WebSocket
-HEALTHZ_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:8787/healthz || echo 000)"
+HEALTHZ_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:8787/healthz || true)"
 check "Clubdeck.Cloud.Host /healthz HTTP 200 (got ${HEALTHZ_CODE})" bash -c '[ "'"$HEALTHZ_CODE"'" = "200" ]'
 check "Mini App root HTTP 200" bash -c '[ "$(curl -s -o /dev/null -w "%{http_code}" -m 5 http://127.0.0.1:8787/)" = "200" ]'
 check "WebSocket /ws HTTP 101 upgrade" bash -c 'curl -s --http1.1 -i -N -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Sec-WebSocket-Version: 13" --max-time 3 http://127.0.0.1:8787/ws 2>/dev/null | head -1 | grep -q "101"'
 
 # 3. Native Agora service (ALWAYS required)
-AGORA_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:8790/status || echo 000)"
+AGORA_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:8790/status || true)"
 check "Native Agora /status HTTP 200 (got ${AGORA_CODE})" bash -c '[ "'"$AGORA_CODE"'" = "200" ]'
 
 # 4. Local Telegram Bot API (REQUIRED whenever configured for local mode)
